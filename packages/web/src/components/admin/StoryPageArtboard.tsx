@@ -468,7 +468,8 @@ export default function StoryPageArtboard({ page, characters, onChange }: Props)
 
                 {/* Styled backdrop */}
                 <div
-                  style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.5)', borderRadius: 10,
+                  style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.45)', borderRadius: 10,
+                    backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
                     border: isEditing ? '2px solid #7C3AED' : isSelected ? '2px solid rgba(124,58,237,0.7)' : '1px dashed rgba(124,58,237,0.4)',
                     overflow: 'hidden', pointerEvents: isEditing ? 'none' : 'auto',
                     cursor: isSelected && !isEditing ? 'move' : 'pointer' }}
