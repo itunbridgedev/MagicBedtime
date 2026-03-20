@@ -1,6 +1,6 @@
 import Handlebars from 'handlebars';
 import db from '../config/database';
-import type { GeneratedStoryPage, GenderType, PageCharacterPlacement } from '@magic-bedtime/shared';
+import type { GeneratedStoryPage, GenderType, PageCharacterPlacement, PageAnimationPath } from '@magic-bedtime/shared';
 
 // ─── Handlebars helpers ───────────────────────────────────────────────────────
 
@@ -201,9 +201,10 @@ function parseJsonField<T>(raw: unknown): T[] {
 export async function generateDestinationPages(
   session: { child_name: string; gender: GenderType; character_id: string; destination_id: string }
 ): Promise<GeneratedStoryPage[]> {
-  const [character, destination] = await Promise.all([
+  const [character, destination, humanChar] = await Promise.all([
     db('characters').where({ id: session.character_id }).first<{ name: string }>(),
     db('destinations').where({ id: session.destination_id }).first<{ name: string }>(),
+    db('characters').where({ player_gender: session.gender }).first<{ id: string }>(),
   ]);
 
   if (!character) throw new Error(`Character not found: ${session.character_id}`);
@@ -234,12 +235,16 @@ export async function generateDestinationPages(
     const narrative = stripHtml(template(context));
 
     const pageCharacters = parseJsonField<PageCharacterPlacement>(page.page_characters);
-    const animationPaths = parseJsonField<{ characterId: string; d: string; duration_ms: number; timing: string }>(page.animation_paths);
+    const animationPaths = parseJsonField<PageAnimationPath>(page.animation_paths);
     const textBoxes = parseJsonField<{ id: string; x: number; y: number; width: number; height: number; text?: string; html?: string }>(page.text_boxes);
 
-    // Pick the active placement for the storybook renderer:
-    // prefer the creature slot (the child's companion), fall back to human slot
+    // Pick the active placement: prefer whichever slot has an animation path drawn for it.
+    // If neither has a path, fall back to creature then human.
+    const placementWithPath = pageCharacters.find(
+      (pc) => animationPaths.some((ap) => ap.characterId === pc.characterId)
+    );
     const activePlacement =
+      placementWithPath ??
       pageCharacters.find((pc) => pc.playerMode === 'creature') ??
       pageCharacters.find((pc) => pc.playerMode === 'human') ??
       pageCharacters[0] ??
@@ -250,15 +255,30 @@ export async function generateDestinationPages(
       ? animationPaths.find((ap) => ap.characterId === activePlacement.characterId)
       : null;
 
+    // Resolve the actual character to render based on slot type:
+    //   creature slot → session.character_id (child's chosen companion)
+    //   human slot    → human player character matching session gender
+    const activeCharacterId = activePlacement?.playerMode === 'human'
+      ? (humanChar?.id ?? session.character_id)
+      : session.character_id;
+
     return {
       page_number: page.page_order,
       background_svg_url: page.background_image_url ?? '',
       overlay_svg_url: null,
       narrative,
-      character_pose: activePlacement ? activePlacement.pose as GeneratedStoryPage['character_pose'] : null,
-      animation_path: animPath
-        ? { d: animPath.d, duration_ms: animPath.duration_ms, timing: animPath.timing }
+      character_id: activePlacement ? activeCharacterId : null,
+      character_pose: activePlacement
+        ? ((animPath?.anchors?.[0]?.pose ?? activePlacement.pose) as GeneratedStoryPage['character_pose'])
         : null,
+      animation_path: animPath ? (() => {
+        // Compute total duration from per-anchor data; fall back to deprecated top-level field
+        const totalMs = animPath.anchors?.length
+          ? animPath.anchors.slice(0, -1).reduce((s, a) => s + a.duration_ms, 0)
+          : (animPath.duration_ms ?? 3000);
+        const defaultTiming = animPath.anchors?.[0]?.timing ?? animPath.timing ?? 'ease-in-out';
+        return { d: animPath.d, duration_ms: totalMs, timing: defaultTiming, anchors: animPath.anchors };
+      })() : null,
       textBoxes: textBoxes.map((tb) => ({
         x: tb.x,
         y: tb.y,

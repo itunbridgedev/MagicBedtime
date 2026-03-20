@@ -8,7 +8,9 @@ interface UseStoryPagesResult {
   session: Session | null;
   pages: GeneratedStoryPage[] | null;
   character: Character | null;
-  processedFaceUrl: string | null;
+  characters: Character[];
+  /** URL of the child's face photo, cropped and sized to the character's face void. */
+  captureUrl: string | null;
   isLoading: boolean;
   isError: boolean;
   error: Error | null;
@@ -42,7 +44,8 @@ export function useStoryPages(sessionId: string): UseStoryPagesResult {
     session: sessionQuery.data ?? null,
     pages: pagesQuery.data?.pages ?? null,
     character,
-    processedFaceUrl: sessionQuery.data?.processed_face_url ?? null,
+    characters: charactersQuery.data ?? [],
+    captureUrl: sessionQuery.data?.processed_face_url ?? null,
     isLoading: sessionQuery.isLoading || pagesQuery.isLoading || charactersQuery.isLoading,
     isError: sessionQuery.isError || pagesQuery.isError,
     error: (sessionQuery.error ?? pagesQuery.error) as Error | null,

@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { StoryTemplate, StoryPage } from '@magic-bedtime/shared';
 import {
   listAdminTemplates, createAdminTemplate,
   updateAdminTemplate, deleteAdminTemplate, getAdminTemplate,
 } from '@/api/admin/storyTemplates';
-import { deleteAdminPage, reorderAdminPages } from '@/api/admin/pages';
+import { deleteAdminPage, reorderAdminPages, updateAdminPage } from '@/api/admin/pages';
 import { listAdminCharacters } from '@/api/admin/characters';
 import { listAdminDestinations } from '@/api/admin/destinations';
 import AdminButton from './shared/AdminButton';
@@ -27,7 +27,9 @@ export default function StoryTemplateEditor() {
   const [editPage, setEditPage] = useState<StoryPage | 'new' | null>(null);
   const [deletePage, setDeletePageTarget] = useState<StoryPage | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const renameInputRef = useRef<HTMLInputElement>(null);
 
   // Full template with pages
   const { data: fullTemplate } = useQuery({
@@ -81,21 +83,32 @@ export default function StoryTemplateEditor() {
     },
   });
 
-  // Drag-to-reorder pages
-  function onDragStart(pageId: string) { setDraggingId(pageId); }
-  function onDragOver(e: React.DragEvent, targetId: string) {
-    e.preventDefault();
-    if (!draggingId || draggingId === targetId) return;
-    const fromIdx = pages.findIndex((p) => p.id === draggingId);
-    const toIdx   = pages.findIndex((p) => p.id === targetId);
-    if (fromIdx < 0 || toIdx < 0) return;
-    const reordered = [...pages];
-    const [moved] = reordered.splice(fromIdx, 1);
-    reordered.splice(toIdx, 0, moved);
-    const order = reordered.map((p, i) => ({ id: p.id, page_number: i + 1 }));
-    reorderAdminPages(selected!.id, order).then(() => {
-      qc.invalidateQueries({ queryKey: ['admin', 'template', selected!.id] });
+  async function movePage(pageId: string, direction: 'up' | 'down') {
+    const idx = pages.findIndex((p) => p.id === pageId);
+    if (direction === 'up' && idx === 0) return;
+    if (direction === 'down' && idx === pages.length - 1) return;
+    const swap = direction === 'up' ? idx - 1 : idx + 1;
+    const order = pages.map((p, i) => {
+      if (i === idx)   return { id: p.id, page_number: pages[swap].page_number };
+      if (i === swap)  return { id: p.id, page_number: pages[idx].page_number };
+      return { id: p.id, page_number: p.page_number };
     });
+    await reorderAdminPages(selected!.id, order);
+    qc.invalidateQueries({ queryKey: ['admin', 'template', selected!.id] });
+  }
+
+  function startRename(p: StoryPage) {
+    setRenamingId(p.id);
+    setRenameValue(p.name ?? '');
+    setTimeout(() => renameInputRef.current?.select(), 0);
+  }
+
+  async function commitRename(p: StoryPage) {
+    setRenamingId(null);
+    const newName = renameValue.trim() || null;
+    if (newName === (p.name ?? null)) return;
+    await updateAdminPage(selected!.id, p.id, { name: newName });
+    qc.invalidateQueries({ queryKey: ['admin', 'template', selected!.id] });
   }
 
   return (
@@ -160,23 +173,50 @@ export default function StoryTemplateEditor() {
                 <table className="w-full text-sm">
                   <thead className="bg-gray-50 border-b border-gray-200">
                     <tr>
-                      {['#','Narrative','Pose','Specificity','Actions'].map((h) => (
+                      {['#','Name / Narrative','Pose','Specificity','Actions'].map((h) => (
                         <th key={h} className="text-left px-3 py-2 text-xs font-medium text-gray-500 uppercase">{h}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {pages.map((p) => (
-                      <tr
-                        key={p.id}
-                        draggable
-                        onDragStart={() => onDragStart(p.id)}
-                        onDragOver={(e) => onDragOver(e, p.id)}
-                        onDragEnd={() => setDraggingId(null)}
-                        className={`hover:bg-gray-50 cursor-grab ${draggingId === p.id ? 'opacity-50' : ''}`}
-                      >
-                        <td className="px-3 py-2 text-gray-500">{p.page_number}</td>
-                        <td className="px-3 py-2 text-gray-700 max-w-[200px] truncate">{p.narrative_template.slice(0, 60)}…</td>
+                    {pages.map((p, idx) => (
+                      <tr key={p.id} className="hover:bg-gray-50">
+                        <td className="px-3 py-2 text-gray-500">
+                          <div className="flex flex-col gap-0.5">
+                            <button
+                              disabled={idx === 0}
+                              onClick={() => movePage(p.id, 'up')}
+                              className="text-gray-400 hover:text-gray-600 disabled:opacity-20 leading-none text-xs"
+                            >▲</button>
+                            <span className="text-center">{p.page_number}</span>
+                            <button
+                              disabled={idx === pages.length - 1}
+                              onClick={() => movePage(p.id, 'down')}
+                              className="text-gray-400 hover:text-gray-600 disabled:opacity-20 leading-none text-xs"
+                            >▼</button>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-gray-700 max-w-[180px]">
+                          {renamingId === p.id ? (
+                            <input
+                              ref={renameInputRef}
+                              value={renameValue}
+                              onChange={(e) => setRenameValue(e.target.value)}
+                              onBlur={() => commitRename(p)}
+                              onKeyDown={(e) => { if (e.key === 'Enter') commitRename(p); if (e.key === 'Escape') setRenamingId(null); }}
+                              className="w-full border border-primary-300 rounded px-1.5 py-0.5 text-sm focus:outline-none"
+                            />
+                          ) : (
+                            <span
+                              onClick={() => startRename(p)}
+                              className="cursor-pointer hover:text-primary-600 truncate block"
+                              title="Click to rename"
+                            >
+                              {p.name ?? <span className="text-gray-400 italic">Page {p.page_number}</span>}
+                            </span>
+                          )}
+                          <p className="text-xs text-gray-400 truncate mt-0.5">{p.narrative_template.slice(0, 50)}…</p>
+                        </td>
                         <td className="px-3 py-2 text-gray-500 capitalize">{p.character_pose}</td>
                         <td className="px-3 py-2 text-gray-400 text-xs">
                           {[p.applies_to_gender, p.applies_to_character_id && 'char', p.applies_to_destination_id && 'dest'].filter(Boolean).join(', ') || 'Any'}

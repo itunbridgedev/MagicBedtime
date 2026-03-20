@@ -75,6 +75,7 @@ export default function PoseTabEditor({ character }: PoseTabEditorProps) {
     setErrors((e) => ({ ...e, [pose]: undefined }));
 
     const autoSaveFields = [
+      'frame1_svg_url', 'frame2_svg_url',
       'frame1_face_void', 'frame2_face_void',
       'frame1_color_excluded_classes', 'frame2_color_excluded_classes',
     ] as const;
@@ -85,6 +86,8 @@ export default function PoseTabEditor({ character }: PoseTabEditorProps) {
         const f = latestFormState.current[pose];
         if (!getPose(pose)) return; // pose must already exist in DB to patch
         updateCharacterPose(character.id, pose, {
+          frame1_svg_url:                f.frame1_svg_url || undefined,
+          frame2_svg_url:                f.frame2_svg_url || undefined,
           frame1_face_void:              f.frame1_face_void,
           frame2_face_void:              f.frame2_face_void,
           frame1_color_excluded_classes: f.frame1_color_excluded_classes,

@@ -1,7 +1,8 @@
 import type { Request, Response, NextFunction } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { detectFace } from '../services/faceDetectionService';
-import { processFaceImage } from '../services/imageProcessingService';
+import { processFaceImage, compositeAllCharacterFrames } from '../services/imageProcessingService';
+import type { PoseFrameInfo } from '../services/imageProcessingService';
 import { getPublicUrl, filenameFromPath } from '../services/storageService';
 import db from '../config/database';
 import type { AdjustFaceInput, FaceVoid } from '@magic-bedtime/shared';
@@ -16,6 +17,11 @@ interface UploadRecord {
   face_void: FaceVoid | null;
   landmarks: unknown;
   manual_offset: unknown;
+  /** Per-pose composited frames; populated when character_id is provided */
+  composited_frames: Record<string, string>;
+  /** Stored to allow re-compositing on manual adjust */
+  character_face_void: FaceVoid | null;
+  character_poses: PoseFrameInfo[];
 }
 
 const uploadStore = new Map<string, UploadRecord>();
@@ -39,18 +45,40 @@ export async function uploadFace(
       return;
     }
 
-    // ── Resolve face_void from character_id if provided ───────────────────
+    // ── Resolve character + face_void ────────────────────────────────────────
     const characterId = req.body?.character_id as string | undefined;
     let faceVoid: FaceVoid = DEFAULT_FACE_VOID;
+    let characterFaceVoid: FaceVoid | null = null;
+    let characterPoses: PoseFrameInfo[] = [];
 
     if (characterId) {
       const character = await db('characters').where({ id: characterId }).first();
       if (character?.face_void) {
         faceVoid = character.face_void as FaceVoid;
+        characterFaceVoid = character.face_void as FaceVoid;
       }
+
+      // Load all poses for this character so we can composite every frame
+      const rawPoses = await db('character_poses')
+        .where({ character_id: characterId })
+        .select('pose', 'frame1_svg_url', 'frame2_svg_url', 'frame1_face_void', 'frame2_face_void');
+
+      characterPoses = rawPoses.map((p: {
+        pose: string;
+        frame1_svg_url: string;
+        frame2_svg_url: string;
+        frame1_face_void: unknown;
+        frame2_face_void: unknown;
+      }) => ({
+        pose: p.pose,
+        frame1_svg_url: p.frame1_svg_url,
+        frame2_svg_url: p.frame2_svg_url,
+        frame1_face_void: (p.frame1_face_void as FaceVoid | null) ?? null,
+        frame2_face_void: (p.frame2_face_void as FaceVoid | null) ?? null,
+      }));
     }
 
-    // ── Detect face ───────────────────────────────────────────────────────
+    // ── Detect face ───────────────────────────────────────────────────────────
     const detection = await detectFace(req.file.path);
 
     const faceBoundsPixels = detection.face_bounds ?? {
@@ -59,12 +87,27 @@ export async function uploadFace(
       height: req.file.size > 0 ? 640 : 320,
     };
 
-    // ── Composite the processed face PNG ──────────────────────────────────
+    // ── Process standalone face PNG (used as preview in wizard) ──────────────
     const processed = await processFaceImage({
       sourceImagePath: req.file.path,
       faceBoundsPixels,
       faceVoid,
     });
+
+    // ── Composite face into every character frame ─────────────────────────────
+    let compositedFrames: Record<string, string> = {};
+    if (characterFaceVoid && characterPoses.length > 0) {
+      try {
+        compositedFrames = await compositeAllCharacterFrames({
+          sourceImagePath: req.file.path,
+          faceBoundsPixels,
+          characterFaceVoid,
+          poses: characterPoses,
+        });
+      } catch (err) {
+        console.error('[Upload] Frame compositing failed (non-fatal):', err);
+      }
+    }
 
     const upload_id = uuidv4();
     const originalUrl = getPublicUrl(filenameFromPath(req.file.path));
@@ -79,6 +122,9 @@ export async function uploadFace(
       face_void: faceVoid,
       landmarks: detection.landmarks,
       manual_offset: null,
+      composited_frames: compositedFrames,
+      character_face_void: characterFaceVoid,
+      character_poses: characterPoses,
     };
 
     uploadStore.set(upload_id, record);
@@ -96,6 +142,7 @@ export async function uploadFace(
           shape: faceVoid.shape,
           rotation: faceVoid.rotation,
         } : null,
+        composited_frames: compositedFrames,
       },
       error: null,
     });
@@ -130,7 +177,7 @@ export async function adjustFace(
       return;
     }
 
-    // Re-composite with the new manual offset
+    // Re-composite standalone face preview with the new offset
     const processed = await processFaceImage({
       sourceImagePath: record.local_path,
       faceBoundsPixels: record.face_bounds_pixels,
@@ -138,8 +185,25 @@ export async function adjustFace(
       manualOffset: manual_offset,
     });
 
+    // Re-composite all character frames with the new offset
+    let compositedFrames = record.composited_frames;
+    if (record.character_face_void && record.character_poses.length > 0) {
+      try {
+        compositedFrames = await compositeAllCharacterFrames({
+          sourceImagePath: record.local_path,
+          faceBoundsPixels: record.face_bounds_pixels,
+          manualOffset: manual_offset,
+          characterFaceVoid: record.character_face_void,
+          poses: record.character_poses,
+        });
+      } catch (err) {
+        console.error('[Adjust] Frame re-compositing failed (non-fatal):', err);
+      }
+    }
+
     record.processed_url = processed.processedUrl;
     record.manual_offset = manual_offset;
+    record.composited_frames = compositedFrames;
     uploadStore.set(uploadId, record);
 
     res.json({
@@ -147,6 +211,7 @@ export async function adjustFace(
         upload_id: uploadId,
         adjusted_face_url: processed.processedUrl,
         manual_offset,
+        composited_frames: compositedFrames,
       },
       error: null,
     });

@@ -47,6 +47,7 @@ export async function createPage(
       .insert({
         story_template_id: templateId,
         page_number: body.page_number,
+        name: body.name ?? null,
         background_svg_url: body.background_svg_url,
         overlay_svg_url: body.overlay_svg_url ?? null,
         narrative_template: body.narrative_template,
@@ -94,6 +95,7 @@ export async function updatePage(
     const body = req.body as UpdateStoryPageInput;
 
     const update: Record<string, unknown> = {};
+    if (body.name !== undefined) update.name = body.name;
     if (body.page_number !== undefined) update.page_number = body.page_number;
     if (body.background_svg_url !== undefined) update.background_svg_url = body.background_svg_url;
     if (body.overlay_svg_url !== undefined) update.overlay_svg_url = body.overlay_svg_url;

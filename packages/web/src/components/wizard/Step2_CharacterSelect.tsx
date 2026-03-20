@@ -56,7 +56,7 @@ export default function Step2_CharacterSelect() {
         </div>
       )}
 
-      {!isLoading && !isError && characters && characters.length === 0 && (
+      {!isLoading && !isError && characters && characters.filter((c) => c.player_gender == null).length === 0 && (
         <div className="flex-1 flex items-center justify-center">
           <p className="text-gray-400 font-body text-lg">No characters available yet.</p>
         </div>
@@ -65,7 +65,7 @@ export default function Step2_CharacterSelect() {
       {!isLoading && !isError && characters && characters.length > 0 && (
         <div className="flex-1 overflow-y-auto pb-4">
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-            {characters.map((character) => (
+            {characters.filter((c) => c.player_gender == null).map((character) => (
               <CharacterCard
                 key={character.id}
                 character={character}

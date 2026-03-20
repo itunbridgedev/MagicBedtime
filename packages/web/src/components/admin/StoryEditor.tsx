@@ -92,6 +92,8 @@ export default function StoryEditor() {
 
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const [pageSaveError, setPageSaveError] = useState<string | null>(null);
+
   const pageSaveMutation = useMutation({
     mutationFn: (p: DestinationPage) =>
       updateDestinationPage(selectedDest!.id, p.id, {
@@ -101,7 +103,11 @@ export default function StoryEditor() {
         animation_paths: p.animationPaths,
         text_boxes: p.textBoxes,
       }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: pagesQK }),
+    onSuccess: () => {
+      setPageSaveError(null);
+      qc.invalidateQueries({ queryKey: pagesQK });
+    },
+    onError: (err) => setPageSaveError((err as Error).message ?? 'Save failed'),
   });
 
   const handlePageChange = useCallback(
@@ -308,8 +314,18 @@ export default function StoryEditor() {
 
       {/* ── Right panel ── */}
       <div className="flex-1 overflow-hidden flex flex-col">
+        {pageSaveError && (
+          <div className="shrink-0 bg-red-50 border-b border-red-200 px-4 py-2 text-xs text-red-700 flex items-center justify-between">
+            <span>⚠ Auto-save failed: {pageSaveError}</span>
+            <button onClick={() => setPageSaveError(null)} className="ml-4 text-red-500 hover:text-red-700">✕</button>
+          </div>
+        )}
+        {pageSaveMutation.isPending && (
+          <div className="shrink-0 bg-blue-50 border-b border-blue-100 px-4 py-1 text-xs text-blue-600">Saving…</div>
+        )}
         {localPage ? (
           <StoryPageArtboard
+            key={localPage.id}
             page={localPage}
             characters={allCharacters}
             onChange={handlePageChange}

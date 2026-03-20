@@ -139,13 +139,14 @@ export default function FaceVoidEditor({ value, svgUrl, onChange }: FaceVoidEdit
 
     const [, , vw, vh] = viewBox;
     const updated: FaceVoid = {
-      x:        Math.round(bbox.x      * NORM / vw),
-      y:        Math.round(bbox.y      * NORM / vh),
-      width:    Math.round(bbox.width  * NORM / vw),
-      height:   Math.round(bbox.height * NORM / vh),
-      shape:    (target.tagName === 'circle' || target.tagName === 'ellipse') ? 'ellipse' : 'rect',
-      rotation: 0,
-      cls:      origClass,
+      x:         Math.round(bbox.x      * NORM / vw),
+      y:         Math.round(bbox.y      * NORM / vh),
+      width:     Math.round(bbox.width  * NORM / vw),
+      height:    Math.round(bbox.height * NORM / vh),
+      shape:     (target.tagName === 'circle' || target.tagName === 'ellipse') ? 'ellipse' : 'rect',
+      rotation:  0,
+      photoTilt: info?.photoTilt,   // preserve across re-clicks
+      cls:       origClass,
       svgShape: {
         tag:               target.tagName,
         attrs:             shapeAttrs,
@@ -161,6 +162,13 @@ export default function FaceVoidEditor({ value, svgUrl, onChange }: FaceVoidEdit
     setDetected(true);
     setHintText(`Selected <${target.tagName}> · ${updated.width}×${updated.height} at (${updated.x}, ${updated.y})`);
   }, [viewBox, onChange]);
+
+  const handleTiltChange = useCallback((deg: number) => {
+    if (!info) return;
+    const updated: FaceVoid = { ...info, photoTilt: deg || undefined };
+    setInfo(updated);
+    onChange(updated);
+  }, [info, onChange]);
 
   const isPlaceholder = !svgUrl || svgUrl.includes('placeholder');
 
@@ -201,9 +209,25 @@ export default function FaceVoidEditor({ value, svgUrl, onChange }: FaceVoidEdit
           </div>
 
           {info && (
-            <p className="text-xs font-mono text-gray-400">
-              x={info.x}  y={info.y}  w={info.width}  h={info.height}  shape={info.shape}
-            </p>
+            <>
+              <p className="text-xs font-mono text-gray-400">
+                x={info.x}  y={info.y}  w={info.width}  h={info.height}
+              </p>
+
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-gray-500">Photo tilt:</span>
+                <input
+                  type="number"
+                  min={-90}
+                  max={90}
+                  step={1}
+                  value={info.photoTilt ?? 0}
+                  onChange={(e) => { const v = parseFloat(e.target.value); handleTiltChange(isNaN(v) ? 0 : v); }}
+                  className="w-20 border border-gray-200 rounded px-2 py-1 text-xs"
+                />
+                <span className="text-xs text-gray-400">deg</span>
+              </div>
+            </>
           )}
         </>
       )}

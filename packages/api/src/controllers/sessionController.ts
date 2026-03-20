@@ -39,6 +39,7 @@ export async function createSession(
     let processed_face_url: string | null = null;
     let face_landmarks: unknown = null;
     let manual_offset: unknown = null;
+    let composited_frames: Record<string, string> | null = null;
 
     if (body.upload_id) {
       const upload = getUploadRecord(body.upload_id);
@@ -47,6 +48,9 @@ export async function createSession(
         processed_face_url = upload.processed_url;
         face_landmarks = upload.landmarks;
         manual_offset = upload.manual_offset;
+        composited_frames = Object.keys(upload.composited_frames).length > 0
+          ? upload.composited_frames
+          : null;
       }
     }
 
@@ -73,6 +77,7 @@ export async function createSession(
         processed_face_url,
         face_landmarks: face_landmarks ? JSON.stringify(face_landmarks) : null,
         manual_offset: manual_offset ? JSON.stringify(manual_offset) : null,
+        composited_frames: composited_frames ? JSON.stringify(composited_frames) : null,
         status: 'pending',
       })
       .returning('*');

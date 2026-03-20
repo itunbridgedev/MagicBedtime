@@ -41,7 +41,7 @@ export default function StorybookPlayer() {
   const navigate = useNavigate();
   const reset = useWizardStore((s) => s.reset);
 
-  const { session, pages, character, processedFaceUrl, isLoading, isError, error } =
+  const { session, pages, character, characters, captureUrl, isLoading, isError, error } =
     useStoryPages(sessionId ?? '');
 
   const bookRef = useRef<typeof HTMLFlipBook>(null);
@@ -165,13 +165,15 @@ export default function StorybookPlayer() {
           disableFlipByClick={false}
           onFlip={(e) => setCurrentPage(e.data)}
         >
-          {pages.map((page) => (
+          {pages.map((page, idx) => (
             <BookPage
               key={page.page_number}
               page={page}
               character={character}
-              processedFaceUrl={processedFaceUrl}
+              characters={characters}
+              captureUrl={captureUrl}
               pageScale={pageScale}
+              isActive={idx === currentPage}
             />
           ))}
         </HTMLFlipBook>

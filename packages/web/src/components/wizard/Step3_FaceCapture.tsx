@@ -2,11 +2,13 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useWizardStore } from '@/store/wizardStore';
 import { getCharacters } from '@/api/characters';
-import { uploadFacePhoto } from '@/api/uploads';
+import { uploadFacePhoto, adjustFacePhoto } from '@/api/uploads';
 import { loadFaceModels, detectFaceFeatures } from '@/hooks/useFaceDetection';
 import Button from '@/components/ui/Button';
 import LoadingSpinner from '@/components/ui/LoadingSpinner';
-import type { Character, FaceVoid } from '@magic-bedtime/shared';
+import type { Character, FaceVoid, ManualOffset } from '@magic-bedtime/shared';
+import { fetchSvgForCanvas, buildClipPath } from '@/utils/svgFaceVoid';
+import type { FaceVoidPath } from '@/utils/svgFaceVoid';
 
 type CaptureState = 'idle' | 'camera' | 'uploading' | 'done';
 type CameraView   = 'camera' | 'result' | 'adjust';
@@ -17,183 +19,6 @@ const DETECT_MS = 300;
 
 function lerp(a: number, b: number, t: number) { return a + (b - a) * t; }
 
-// ── Face-void path extraction (mirrors ClippingMask's createFaceVoidOverlay) ──
-// Returns SVG-space path strings + ancestor transforms extracted directly from
-// live DOM elements — no stored attrs, no scaling.  The canvas is sized to match
-// the SVG viewBox so path coordinates map 1:1 to canvas pixels.
-
-function collectAncestorTransforms(el: Element, svgRoot: Element): string {
-  const transforms: string[] = [];
-  let node = el.parentElement;
-  while (node && node !== svgRoot) {
-    const t = node.getAttribute('transform');
-    if (t) transforms.unshift(t); // outermost first → CSS left-to-right order
-    node = node.parentElement;
-  }
-  return transforms.join(' ').trim();
-}
-
-function elementToPathD(el: Element): string {
-  const tag  = el.tagName.toLowerCase();
-  const get  = (a: string) => el.getAttribute(a) ?? '';
-  const gf   = (a: string, fb = '0') => parseFloat(get(a) || fb);
-
-  if (tag === 'path') return get('d');
-
-  if (tag === 'polygon' || tag === 'polyline') {
-    const raw  = get('points').trim();
-    if (!raw) return '';
-    const nums = raw.split(/[\s,]+/).map(Number).filter((n) => !isNaN(n));
-    if (nums.length < 2) return '';
-    let d = `M ${nums[0]},${nums[1]}`;
-    for (let i = 2; i + 1 < nums.length; i += 2) d += ` L ${nums[i]},${nums[i + 1]}`;
-    return tag === 'polygon' ? d + ' Z' : d;
-  }
-
-  if (tag === 'rect') {
-    const x = gf('x'), y = gf('y'), w = gf('width'), h = gf('height');
-    const rx = gf('rx'), ry = gf('ry', String(rx));
-    if (!rx && !ry) return `M ${x},${y} h ${w} v ${h} h ${-w} Z`;
-    return (
-      `M ${x + rx},${y} h ${w - 2 * rx}` +
-      ` a ${rx},${ry} 0 0 1 ${rx},${ry}` +
-      ` v ${h - 2 * ry}` +
-      ` a ${rx},${ry} 0 0 1 ${-rx},${ry}` +
-      ` h ${-(w - 2 * rx)}` +
-      ` a ${rx},${ry} 0 0 1 ${-rx},${-ry}` +
-      ` v ${-(h - 2 * ry)}` +
-      ` a ${rx},${ry} 0 0 1 ${rx},${-ry} Z`
-    );
-  }
-
-  if (tag === 'circle') {
-    const cx = gf('cx'), cy = gf('cy'), r = gf('r');
-    return `M ${cx + r},${cy} a ${r},${r} 0 1,0 ${-2 * r},0 a ${r},${r} 0 1,0 ${2 * r},0 Z`;
-  }
-
-  if (tag === 'ellipse') {
-    const cx = gf('cx'), cy = gf('cy'), rx = gf('rx'), ry = gf('ry');
-    return `M ${cx + rx},${cy} a ${rx},${ry} 0 1,0 ${-2 * rx},0 a ${rx},${ry} 0 1,0 ${2 * rx},0 Z`;
-  }
-
-  return '';
-}
-
-export interface FaceVoidPath { d: string; transform: string; }
-
-// ── SVG fetch + prep ──────────────────────────────────────────────────────────
-// Fetches the SVG text, finds the face-void element via its CSS class (stored by
-// FaceVoidEditor), extracts path data from the live DOM (same as ClippingMask),
-// removes the element so that area is transparent, and returns a same-origin
-// blob URL (avoids canvas taint) plus the face-void paths for Path2D clipping.
-async function fetchSvgForCanvas(
-  svgUrl:   string,
-  faceVoid: FaceVoid | null,
-): Promise<{ blobUrl: string; vw: number; vh: number; faceVoidPaths: FaceVoidPath[] }> {
-  const text   = await fetch(svgUrl).then((r) => r.text());
-  const parser = new DOMParser();
-  const doc    = parser.parseFromString(text, 'image/svg+xml');
-  const svgEl  = doc.documentElement;
-
-  // Extract viewBox dimensions
-  const vbParts = (svgEl.getAttribute('viewBox') || `0 0 ${NORM} ${NORM}`)
-    .trim().split(/[\s,]+/).map(Number);
-  const vw = vbParts[2] || NORM;
-  const vh = vbParts[3] || NORM;
-
-  // ── Find face-void elements ────────────────────────────────────────────────
-  const SHAPE_TAGS = 'path,polygon,polyline,circle,ellipse,rect';
-  let faceVoidEls: Element[] = [];
-
-  // Strategy 1: use the CSS class stored by FaceVoidEditor
-  if (faceVoid?.cls) {
-    try {
-      faceVoidEls = Array.from(doc.querySelectorAll(`.${CSS.escape(faceVoid.cls)}`));
-    } catch { /* CSS.escape unavailable */ }
-  }
-
-  // Strategy 2: lime-green fill detection (inline attr OR CSS class in <style> block)
-  if (faceVoidEls.length === 0) {
-    const limeClasses = extractLimeGreenClassNames(svgEl);
-    faceVoidEls = Array.from(doc.querySelectorAll(SHAPE_TAGS)).filter((el) => {
-      // Check inline fill attribute first
-      const fill = el.getAttribute('fill');
-      if (fill && isLimeGreenFill(fill)) return true;
-      // Check CSS class-based fill (e.g. Illustrator exports .st0 { fill: #19ff00; })
-      const classes = (el.getAttribute('class') || '').split(/\s+/).filter(Boolean);
-      return classes.some((c) => limeClasses.has(c));
-    });
-  }
-
-  // ── Extract path data from live DOM (mirrors ClippingMask exactly) ─────────
-  const faceVoidPaths: FaceVoidPath[] = faceVoidEls
-    .map((el) => ({ d: elementToPathD(el), transform: collectAncestorTransforms(el, svgEl) }))
-    .filter((p) => p.d.length > 0);
-
-  // Remove face-void elements so the area is transparent in the overlay SVG
-  faceVoidEls.forEach((el) => el.remove());
-
-  const cleaned = new XMLSerializer().serializeToString(doc);
-  const blob    = new Blob([cleaned], { type: 'image/svg+xml;charset=utf-8' });
-  return { blobUrl: URL.createObjectURL(blob), vw, vh, faceVoidPaths };
-}
-
-
-// ── Helpers for lime-green fill detection ─────────────────────────────────────
-
-function isLimeGreenFill(fill: string): boolean {
-  const f = fill.toLowerCase().trim();
-  if (f === 'lime' || f === '#0f0' || f === '#00ff00') return true;
-  const m = f.match(/^#([0-9a-f]{6})$/);
-  if (m) {
-    const r = parseInt(m[1].slice(0, 2), 16);
-    const g = parseInt(m[1].slice(2, 4), 16);
-    const b = parseInt(m[1].slice(4, 6), 16);
-    return g > 200 && r < 100 && b < 20;
-  }
-  return false;
-}
-
-/** Parse <style> blocks in the SVG to find class names that have a lime-green fill. */
-function extractLimeGreenClassNames(svgEl: Element): Set<string> {
-  const result = new Set<string>();
-  const styles = Array.from(svgEl.querySelectorAll('style'));
-  for (const style of styles) {
-    const content = style.textContent ?? '';
-    const ruleRegex = /\.([a-zA-Z0-9_-]+)\s*\{([^}]*)\}/g;
-    let m: RegExpExecArray | null;
-    while ((m = ruleRegex.exec(content)) !== null) {
-      const fillMatch = m[2].match(/fill\s*:\s*([^;}\s]+)/i);
-      if (fillMatch && isLimeGreenFill(fillMatch[1])) {
-        result.add(m[1]);
-      }
-    }
-  }
-  return result;
-}
-
-// ── Build Path2D clip region from extracted face-void paths ──────────────────
-// Mirrors ClippingMask's buildClipPath exactly.  The canvas is sized to match
-// the SVG viewBox so path coordinates are in the same space — no scale needed.
-// Only the ancestor group transforms (if any) are applied.
-function buildClipPath(paths: FaceVoidPath[]): Path2D | null {
-  if (!paths.length) return null;
-  const combined = new Path2D();
-  let added = false;
-  for (const { d, transform } of paths) {
-    if (!d) continue;
-    const part = new Path2D(d);
-    if (transform) {
-      try { combined.addPath(part, new DOMMatrix(transform)); }
-      catch  { combined.addPath(part); }
-    } else {
-      combined.addPath(part);
-    }
-    added = true;
-  }
-  return added ? combined : null;
-}
-
 // ── CameraView ────────────────────────────────────────────────────────────────
 // Canvas-based live preview: character SVG underneath + camera feed clipped to
 // the face-void region via Path2D.  Mirrors the ClippingMask StepCamera.jsx
@@ -202,7 +27,7 @@ function buildClipPath(paths: FaceVoidPath[]): Path2D | null {
 interface CameraViewProps {
   character:   Character | null;
   faceVoid:    FaceVoid  | null;
-  onCapture:   (file: File) => void;
+  onCapture:   (file: File, manualOffset?: ManualOffset) => void;
   onCancel:    () => void;
   uploadError: string | null;
 }
@@ -218,7 +43,16 @@ function CameraView({ character, faceVoid, onCapture, onCancel, uploadError }: C
   const rafRef           = useRef<number>(0);
   const detectTimer      = useRef<ReturnType<typeof setInterval> | null>(null);
   const capturedImgRef   = useRef<HTMLImageElement | null>(null);
+  const rawFrameUrlRef   = useRef<string | null>(null);  // raw video frame data URL (no SVG overlay) — used for upload
   const viewRef          = useRef<CameraView>('camera');
+  /** Canvas state saved at capture time — used to compute manualOffset delta */
+  const captureStateRef  = useRef<{ offX: number; offY: number; scale: number } | null>(null);
+  /** ManualOffset computed from adjust-mode drag, relative to initial capture state */
+  const adjustedManualOffsetRef = useRef<ManualOffset | null>(null);
+  /** Mirrors the faceVoid prop so useCallback closures (empty deps) can read it */
+  const faceVoidRef      = useRef<FaceVoid | null>(faceVoid);
+  /** Device pixel ratio — makes the canvas buffer crisp on HiDPI displays */
+  const dpr              = useRef(Math.min(window.devicePixelRatio || 1, 3));
 
   // Lerp targets for camera-feed positioning on canvas
   const cur = useRef({ scale: 0, offX: 0, offY: 0 });
@@ -242,10 +76,11 @@ function CameraView({ character, faceVoid, onCapture, onCancel, uploadError }: C
   const [faceFound,   setFaceFound]   = useState(false);
   const [isDragging,  setIsDragging]  = useState(false);
 
-  // Keep refs in sync with state
-  useEffect(() => { mirroredRef.current = mirrored; }, [mirrored]);
-  useEffect(() => { autoZoomRef.current = autoZoom; }, [autoZoom]);
-  useEffect(() => { viewRef.current     = view;     }, [view]);
+  // Keep refs in sync with state / props
+  useEffect(() => { mirroredRef.current  = mirrored;  }, [mirrored]);
+  useEffect(() => { autoZoomRef.current  = autoZoom;  }, [autoZoom]);
+  useEffect(() => { viewRef.current      = view;      }, [view]);
+  useEffect(() => { faceVoidRef.current  = faceVoid;  }, [faceVoid]);
 
   // Face-void bounding box scaled to actual canvas coords
   // (faceVoid x/y/width/height are in NORM×NORM space)
@@ -376,6 +211,11 @@ function CameraView({ character, faceVoid, onCapture, onCancel, uploadError }: C
       }
 
       const { w: cW, h: cH } = canvasDimsRef.current;
+      const d = dpr.current;
+
+      // Scale up to the physical pixel buffer so drawing stays crisp on HiDPI displays.
+      // All logical coordinates below are in SVG viewBox units (cW × cH).
+      ctx!.setTransform(d, 0, 0, d, 0, 0);
 
       ctx!.fillStyle = '#111';
       ctx!.fillRect(0, 0, cW, cH);
@@ -515,39 +355,94 @@ function CameraView({ character, faceVoid, onCapture, onCancel, uploadError }: C
       const compositeUrl = canvasRef.current?.toDataURL('image/png') ?? '';
       setPhotoUrl(compositeUrl);
 
-      // Save a raw video frame (no mirroring) so the user can re-adjust it on canvas
+      // Save a raw video frame (no SVG overlay, no mirroring) for two purposes:
+      //   1. Upload — server receives the clean face photo, not the composite
+      //   2. Adjust mode — lets the user reposition it on the canvas
       const fc = document.createElement('canvas');
       fc.width  = vid.videoWidth;
       fc.height = vid.videoHeight;
       fc.getContext('2d')!.drawImage(vid, 0, 0);
+      const rawDataUrl = fc.toDataURL('image/jpeg', 0.92);
+      rawFrameUrlRef.current = rawDataUrl;
       const rawImg   = new Image();
       rawImg.onload  = () => { capturedImgRef.current = rawImg; };
-      rawImg.src     = fc.toDataURL('image/jpeg', 0.92);
+      rawImg.src     = rawDataUrl;
+
+      // Save canvas state at the moment of capture — used later to compute
+      // the manualOffset delta if the user adjusts in adjust mode.
+      captureStateRef.current = { offX: tgt.current.offX, offY: tgt.current.offY, scale: tgt.current.scale };
+      adjustedManualOffsetRef.current = null;
 
       setView('result');
     });
   }, []);
 
-  // Apply the current canvas adjustment and return to result view
+  // Apply the current canvas adjustment and return to result view.
+  // Computes a manualOffset (image-pixel crop shift) from the canvas state delta
+  // so the server can re-crop correctly — the upload still uses the original raw frame.
   const handleApplyAdjust = useCallback(() => {
+    const cs = captureStateRef.current;
+    if (cs && cs.scale > 0) {
+      const { w: cW, h: cH } = canvasDimsRef.current;
+      const fv = faceVoidRef.current;
+
+      // Face void centre in canvas space (NORM-normalised, no ancestor transform).
+      // This is the same coordinate used by auto-zoom for consistency.
+      const fvcx = fv ? (fv.x + fv.width  / 2) / NORM * cW : cW / 2;
+      const fvcy = fv ? (fv.y + fv.height / 2) / NORM * cH : cH / 2;
+
+      const { offX: x0, offY: y0, scale: s0 } = cs;
+      const { offX: x1, offY: y1, scale: s1 } = tgt.current;
+
+      if (s1 > 0) {
+        // Image pixel that maps to the face void centre:
+        //   Non-mirrored: px = (canvasX - offX) / scale
+        //   Mirrored:     px = (cW - canvasX - offX) / scale  (mirror flips x)
+        const px0 = mirroredRef.current ? (cW - fvcx - x0) / s0 : (fvcx - x0) / s0;
+        const px1 = mirroredRef.current ? (cW - fvcx - x1) / s1 : (fvcx - x1) / s1;
+        const py0 = (fvcy - y0) / s0;
+        const py1 = (fvcy - y1) / s1;
+
+        // dx/dy = shift of the crop centre in image pixels.
+        // moScale < 1 → smaller crop → face appears more zoomed-in in output.
+        adjustedManualOffsetRef.current = {
+          dx:    px1 - px0,
+          dy:    py1 - py0,
+          scale: s0 / s1,
+        };
+      }
+    }
+
     const url = canvasRef.current?.toDataURL('image/png') ?? '';
     setPhotoUrl(url);
     setView('result');
   }, []);
 
-  // Accept the result: convert canvas PNG to File and hand it to the parent
+  // Accept the result: upload the original raw video frame so the server receives a
+  // clean face photo. If the user adjusted, pass the computed manualOffset so the
+  // parent can call the adjust endpoint after upload.
   const handleAccept = useCallback(() => {
-    if (!photoUrl) return;
-    fetch(photoUrl)
+    const uploadUrl = rawFrameUrlRef.current ?? photoUrl;
+    if (!uploadUrl) return;
+    const manualOffset = adjustedManualOffsetRef.current ?? undefined;
+    fetch(uploadUrl)
       .then((r) => r.blob())
       .then((blob) => {
-        const file = new File([blob], `face-${Date.now()}.png`, { type: 'image/png' });
-        onCapture(file);
+        const isJpeg = uploadUrl.startsWith('data:image/jpeg');
+        const file = new File(
+          [blob],
+          `face-${Date.now()}.${isJpeg ? 'jpg' : 'png'}`,
+          { type: isJpeg ? 'image/jpeg' : 'image/png' },
+        );
+        onCapture(file, manualOffset);
       });
   }, [photoUrl, onCapture]);
 
   const handleRetake = useCallback(() => {
     capturedImgRef.current = null;
+    rawFrameUrlRef.current = null;
+    captureStateRef.current = null;
+    adjustedManualOffsetRef.current = null;
     cur.current = { scale: 0, offX: 0, offY: 0 };
     tgt.current = { scale: 0, offX: 0, offY: 0 };
     setAutoZoom(true);
@@ -602,8 +497,8 @@ function CameraView({ character, faceVoid, onCapture, onCancel, uploadError }: C
 
         <canvas
           ref={canvasRef}
-          width={canvasDims.w}
-          height={canvasDims.h}
+          width={canvasDims.w * dpr.current}
+          height={canvasDims.h * dpr.current}
           className="w-full h-full"
           style={{ cursor: canvasCursor, display: 'block' }}
           onMouseDown={handleMouseDown}
@@ -726,7 +621,7 @@ export default function Step3_FaceCapture() {
 
   // ── Shared upload handler ─────────────────────────────────────────────────
   const handleUpload = useCallback(
-    async (file: File) => {
+    async (file: File, manualOffset?: ManualOffset) => {
       setCaptureState('uploading');
       setUploadError(null);
       setPreviewUrl(URL.createObjectURL(file));
@@ -734,8 +629,24 @@ export default function Step3_FaceCapture() {
       try {
         const result = await uploadFacePhoto(file, selectedCharacterId);
         setUploadResult(result.upload_id, null, result.face_bounds ?? null);
-        setProcessedFaceUrl(result.file_url);
-        setPreviewUrl(result.file_url);
+
+        // If the user adjusted manually, call the adjust endpoint so the server
+        // re-crops with the correct offset before we record the processed URL.
+        if (manualOffset && result.upload_id) {
+          try {
+            const adjusted = await adjustFacePhoto(result.upload_id, manualOffset);
+            setProcessedFaceUrl(adjusted.adjusted_face_url);
+            setPreviewUrl(adjusted.adjusted_face_url);
+          } catch {
+            // Non-fatal — fall back to the original processed URL
+            setProcessedFaceUrl(result.file_url);
+            setPreviewUrl(result.file_url);
+          }
+        } else {
+          setProcessedFaceUrl(result.file_url);
+          setPreviewUrl(result.file_url);
+        }
+
         setCaptureState('done');
       } catch (err) {
         setUploadError((err as Error)?.message ?? 'Upload failed.');

@@ -29,6 +29,7 @@ export const faceVoidSchema = z.object({
   rotation: z.number(),
   cls: z.string().optional(),
   svgShape: svgShapeDataSchema.optional(),
+  photoTilt: z.number().optional(),
 });
 
 // ─── ManualOffset ────────────────────────────────────────────────────────────
@@ -118,6 +119,7 @@ export type UpdateStoryTemplateInput = z.infer<typeof updateStoryTemplateSchema>
 
 export const createStoryPageSchema = z.object({
   page_number: z.number().int().positive(),
+  name: z.string().max(100).nullable().optional(),
   background_svg_url: z.string().url(),
   overlay_svg_url: z.string().url().nullable().optional(),
   narrative_template: z.string().min(1),
@@ -154,11 +156,23 @@ export const pageCharacterPlacementSchema = z.object({
   playerMode: z.enum(['human', 'creature']).optional(),
 });
 
+export const pathAnchorSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  pose: poseTypeSchema,
+  scale: z.number().positive(),
+  characterType: z.enum(['human', 'creature']),
+  duration_ms: z.number().int().positive(),
+  timing: z.string().min(1),
+  flipH: z.boolean().optional(),
+});
+
 export const pageAnimationPathSchema = z.object({
   characterId: uuidSchema,
   d: z.string().min(1),
-  duration_ms: z.number().int().positive(),
-  timing: z.string().min(1),
+  duration_ms: z.number().int().positive().optional(),
+  timing: z.string().min(1).optional(),
+  anchors: z.array(pathAnchorSchema).optional(),
 });
 
 export const pageTextBoxSchema = z.object({

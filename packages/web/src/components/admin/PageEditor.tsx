@@ -23,6 +23,7 @@ type FormState = Omit<CreateStoryPageInput, 'animation_path'> & { animation_path
 function defaultForm(page: StoryPage | null, pageCount: number): FormState {
   return {
     page_number:              page?.page_number           ?? pageCount + 1,
+    name:                     page?.name                  ?? null,
     background_svg_url:       page?.background_svg_url    ?? '',
     overlay_svg_url:          page?.overlay_svg_url       ?? null,
     narrative_template:       page?.narrative_template    ?? '',
@@ -70,6 +71,10 @@ export default function PageEditor({ template, page, characters, destinations, o
         </div>
 
         <div className="flex-1 overflow-auto px-6 py-5 flex flex-col gap-5">
+          <AdminInput label="Page Name (optional)" value={form.name ?? ''}
+            onChange={(e) => set('name', e.target.value || null)}
+            placeholder="e.g. Intro, Forest scene…" />
+
           <div className="grid grid-cols-2 gap-4">
             <AdminInput label="Page Number" type="number" value={form.page_number}
               onChange={(e) => set('page_number', +e.target.value)} />

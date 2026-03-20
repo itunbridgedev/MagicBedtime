@@ -46,6 +46,8 @@ export interface FaceVoid {
   cls?: string;
   /** Exact SVG geometry for pixel-perfect clipping mask; falls back to bounding-box when absent */
   svgShape?: SvgShapeData;
+  /** Clockwise rotation in degrees applied to the face photo within the clip — does not rotate the clip shape itself */
+  photoTilt?: number;
 }
 
 // ─── Manual Offset ───────────────────────────────────────────────────────────
@@ -62,6 +64,8 @@ export interface AnimationPath {
   d: string;
   duration_ms: number;
   timing: string;
+  /** Per-node metadata. When present, CharacterSprite builds per-segment keyframes. */
+  anchors?: PathAnchor[];
 }
 
 // ─── Character ───────────────────────────────────────────────────────────────
@@ -116,11 +120,30 @@ export interface PageCharacterPlacement {
   playerMode?: 'human' | 'creature';
 }
 
+export interface PathAnchor {
+  x: number;
+  y: number;
+  pose: PoseType;
+  /** Decimal scale factor (1.0 = 100%). Interpolated smoothly between nodes in the player. */
+  scale: number;
+  characterType: 'human' | 'creature';
+  /** Time in ms from this node to the next. Last node's value is stored but unused. */
+  duration_ms: number;
+  /** CSS easing from this node to the next. Last node's value is stored but unused. */
+  timing: string;
+  /** Mirror the character sprite horizontally at this node. */
+  flipH?: boolean;
+}
+
 export interface PageAnimationPath {
   characterId: string;
   d: string;
-  duration_ms: number;
-  timing: string;
+  /** @deprecated Use per-anchor duration_ms instead. Kept for legacy compat. */
+  duration_ms?: number;
+  /** @deprecated Use per-anchor timing instead. Kept for legacy compat. */
+  timing?: string;
+  /** Per-node metadata. When present, `d` is computed from anchors[].{x,y}. */
+  anchors?: PathAnchor[];
 }
 
 export interface PageTextBox {
@@ -160,6 +183,7 @@ export interface StoryPage {
   id: string;
   story_template_id: string;
   page_number: number;
+  name: string | null;
   background_svg_url: string;
   overlay_svg_url: string | null;
   narrative_template: string;
@@ -184,6 +208,13 @@ export interface Session {
   face_landmarks: Record<string, unknown> | null;
   manual_offset: ManualOffset | null;
   status: SessionStatus;
+  /**
+   * Costume SVGs keyed by "${pose}_${frameNum}" — each is a self-contained SVG
+   * with the face-void placeholder replaced by a clipped <image> of the child's face.
+   * Example: { "standing_1": "http://…/costume-abc.svg", "standing_2": "…" }
+   * Populated at upload time; null when no face photo was uploaded.
+   */
+  composited_frames: Record<string, string> | null;
   created_at: string;
   expires_at: string;
 }
@@ -198,6 +229,8 @@ export interface GeneratedStoryPage {
   character_pose: PoseType | null;  // null = no character on this page
   animation_path: AnimationPath | null;
   textBoxes: Array<{ x: number; y: number; width: number; height: number; text: string }>;
+  /** Resolved character ID for this page. Overrides the session's default creature character. */
+  character_id?: string | null;
 }
 
 // ─── Upload ──────────────────────────────────────────────────────────────────

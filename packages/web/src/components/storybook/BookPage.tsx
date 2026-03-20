@@ -14,7 +14,10 @@ const ARTBOARD_H = 768;
 interface BookPageProps {
   page: GeneratedStoryPage;
   character: Character | null;
-  processedFaceUrl: string | null;
+  /** All available characters — used to resolve the per-page active character. */
+  characters?: Character[];
+  /** Face photo cropped to the character's face void — overlaid on the character sprite. */
+  captureUrl: string | null;
   /**
    * CSS scale factor = renderedPageWidth / ARTBOARD_W.
    * Passed from StorybookPlayer so the inner 1024×768 content
@@ -23,11 +26,19 @@ interface BookPageProps {
    * (authored in 1024×768 coords) scale for free via the CSS transform.
    */
   pageScale?: number;
+  /** Whether this page is currently visible — gates CharacterSprite animation start. */
+  isActive?: boolean;
 }
 
 // react-pageflip requires direct children to forward a ref to their root DOM node
 const BookPage = React.forwardRef<HTMLDivElement, BookPageProps>(
-  ({ page, character, processedFaceUrl, pageScale = 1 }, ref) => {
+  ({ page, character, characters = [], captureUrl, pageScale = 1, isActive = true }, ref) => {
+    // Resolve the active character for this page:
+    // destination pages carry a character_id that may differ from the session's default creature.
+    const activeCharacter =
+      (page.character_id ? characters.find((c) => c.id === page.character_id) : null) ??
+      character;
+
     return (
       /*
        * Outer div: react-pageflip owns this; its pixel size = pageDims.w × pageDims.h.
@@ -50,6 +61,7 @@ const BookPage = React.forwardRef<HTMLDivElement, BookPageProps>(
             left: 0,
             width: ARTBOARD_W,
             height: ARTBOARD_H,
+            overflow: 'hidden',
             transform: `scale(${pageScale})`,
             transformOrigin: 'top left',
           }}
@@ -74,12 +86,13 @@ const BookPage = React.forwardRef<HTMLDivElement, BookPageProps>(
           {page.overlay_svg_url && <AnimatedOverlay url={page.overlay_svg_url} />}
 
           {/* Character sprite — only when this page has a character placement */}
-          {character && page.character_pose && (
+          {activeCharacter && page.character_pose && (
             <CharacterSprite
-              character={character}
+              character={activeCharacter}
               pose={page.character_pose}
               animationPath={page.animation_path}
-              processedFaceUrl={processedFaceUrl}
+              captureUrl={captureUrl}
+              isActive={isActive}
             />
           )}
 
